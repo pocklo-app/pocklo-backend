@@ -70,6 +70,8 @@ class ShareCreation(models.Model):
 
 class AdminAccount(models.Model):
     email = models.EmailField(primary_key=True)
+    password_hash = models.CharField(max_length=256, blank=True)
+    login_challenge_hash = models.CharField(max_length=64, blank=True)
     code_hash = models.CharField(max_length=64, blank=True)
     code_sent_at = models.DateTimeField(null=True)
     code_window = models.DateTimeField(null=True)

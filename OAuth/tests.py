@@ -232,6 +232,7 @@ class ProviderTests(TestCase):
 @patch('Base.common.SECRET_KEY', 'isolated-pocklo-admin-test-signing-key')
 class AdminLoginTests(TestCase):
     email = 'reviewer@example.com'
+    password = 'review-admin-password-2026'
 
     def post(self, route, data, token=None):
         headers = {'HTTP_AUTHORIZATION': 'Bearer ' + token} if token else {}
@@ -243,7 +244,7 @@ class AdminLoginTests(TestCase):
         mail.assert_not_called()
         self.assertEqual(self.post('email-code/', {'email': self.email}).status_code, 200)
         code = mail.call_args.args[1]
-        email_login = {'email': self.email, 'method': 'email', 'code': code}
+        email_login = {'email': self.email, 'method': 'enroll', 'email_code': code, 'password': self.password}
         response = self.post('session/', email_login)
         self.assertEqual(response.status_code, 200, response.content)
         session = response.json()['token']
@@ -260,5 +261,9 @@ class AdminLoginTests(TestCase):
         self.assertEqual(self.post('session/', {'email': self.email, 'method': 'totp', 'code': totp.now()}).status_code, 401)
         self.assertEqual(self.post('session/', email_login).status_code, 401)
         recovery_login = {'email': self.email, 'method': 'recovery', 'code': recovery}
+        self.assertEqual(self.post('session/', recovery_login).status_code, 401)
+        first_factor = self.post('session/', {'email': self.email, 'method': 'password', 'password': self.password}).json()
+        self.assertNotIn('token', first_factor)
+        recovery_login['challenge'] = first_factor['challenge']
         self.assertEqual(self.post('session/', recovery_login).status_code, 200)
         self.assertEqual(self.post('session/', recovery_login).status_code, 401)

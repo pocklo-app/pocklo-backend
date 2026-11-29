@@ -15,6 +15,7 @@ from django.utils.crypto import salted_hmac
 
 from Base import common
 from Config.models import CI, Config
+from OAuth import admin_credentials as credentials
 from OAuth.models import AdminAccount, Application
 from OAuth.provider import (OAuthError, ProviderView, application_info, body,
                             clean_string, digest, limit, response)
@@ -72,7 +73,7 @@ def current_admin(request, *, recent=False, lock=False):
         accounts = accounts.select_for_update()
     account = accounts.filter(session_hash=digest(token), email__in=settings.POCKLO_OAUTH_ADMIN_EMAILS,
                               verified_at__gt=timezone.now() - SESSION_LIFETIME).first()
-    if not account:
+    if not account or not credentials.has_password(account):
         raise OAuthError('admin_login_required', 401)
     if recent and account.verified_at <= timezone.now() - RECENT_LIFETIME:
         raise OAuthError('admin_reauthentication_required', 403)
@@ -106,6 +107,20 @@ def valid_digits(code):
     return isinstance(code, str) and re.fullmatch(r'[0-9]{6}', code) is not None
 
 
+def consume_factor(account, method, code):
+    if method == 'totp':
+        counter = totp_counter(account.totp_ciphertext, code, account.totp_last_counter)
+        if counter is not None:
+            account.totp_last_counter = counter
+            return True
+    if method == 'recovery' and isinstance(code, str) and len(code) <= 80:
+        hashed = digest(code.strip().upper())
+        if any(secrets.compare_digest(item, hashed) for item in account.recovery_hashes):
+            account.recovery_hashes = [item for item in account.recovery_hashes if item != hashed]
+            return True
+    return False
+
+
 class EmailCode(ProviderView):
     @transaction.atomic
     def post(self, request):
@@ -116,7 +131,7 @@ class EmailCode(ProviderView):
             return response(accepted)
         account, _ = AdminAccount.objects.get_or_create(email=email)
         account = AdminAccount.objects.select_for_update().get(pk=account.pk)
-        if account.totp_ciphertext:
+        if credentials.has_password(account):
             return response(accepted)
         now = timezone.now()
         if account.code_sent_at and now - account.code_sent_at < timedelta(minutes=1):
@@ -155,27 +170,31 @@ class Session(ProviderView):
             raise OAuthError('rate_limit_exceeded', 429)
         method, code = data.get('method'), data.get('code')
         verified = False
-        if method == 'email' and not account.totp_ciphertext and valid_digits(code):
-            verified = bool(account.code_hash and account.code_sent_at
-                            and now - account.code_sent_at < CODE_LIFETIME
-                            and secrets.compare_digest(account.code_hash, otp_hash(email, code)))
+        if method == 'password' and credentials.verify_password(account, data.get('password')):
+            if account.totp_ciphertext:
+                return response({'mfa_required': True, 'challenge': credentials.issue_challenge(account)})
+            verified = True
+        elif method in ('totp', 'recovery') and account.totp_ciphertext and credentials.has_password(account):
+            if credentials.verify_challenge(account, data.get('challenge')):
+                verified = consume_factor(account, method, code)
+        elif method == 'enroll' and not credentials.has_password(account):
+            email_code, password = data.get('email_code'), data.get('password')
+            verified = bool(
+                credentials.valid_new_password(password) and valid_digits(email_code)
+                and account.code_hash and account.code_sent_at and now - account.code_sent_at < CODE_LIFETIME
+                and secrets.compare_digest(account.code_hash, otp_hash(email, email_code))
+            )
+            if verified and account.totp_ciphertext:
+                verified = consume_factor(account, data.get('factor_method'), code)
             if verified:
                 account.code_hash = ''
-        elif method == 'totp' and account.totp_ciphertext:
-            counter = totp_counter(account.totp_ciphertext, code, account.totp_last_counter)
-            verified = counter is not None
-            if verified:
-                account.totp_last_counter = counter
-        elif method == 'recovery' and account.totp_ciphertext and isinstance(code, str):
-            hashed = digest(code.strip().upper())
-            verified = any(secrets.compare_digest(item, hashed) for item in account.recovery_hashes)
-            if verified:
-                account.recovery_hashes = [item for item in account.recovery_hashes if item != hashed]
+                credentials.set_password(account, password)
         if not verified:
             account.login_attempts += 1
             account.save(update_fields=['login_window', 'login_attempts'])
             return response(invalid, 401)
         account.login_attempts = 0
+        account.login_challenge_hash = ''
         account.pending_ciphertext, account.pending_at = '', None
         return response(new_session(account))
 
@@ -183,6 +202,7 @@ class Session(ProviderView):
     def delete(self, request):
         account = current_admin(request, lock=True)
         account.session_hash, account.verified_at = '', None
+        account.login_challenge_hash = ''
         account.pending_ciphertext, account.pending_at = '', None
         account.save()
         return response({})
