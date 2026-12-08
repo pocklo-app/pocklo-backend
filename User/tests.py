@@ -39,7 +39,9 @@ class FriendenBindingTests(TestCase):
     def test_verified_phone_is_saved_masked_and_deleted(self):
         self.assertEqual(self.client.post(self.binding).status_code, 401)
         flow = self.start(self.owner)
-        parameters = parse_qs(urlsplit(flow['url']).query)
+        destination = urlsplit(flow['url'])
+        self.assertEqual((destination.hostname, destination.path), ('api.sermo.jyonn.space', '/oauth/start'))
+        parameters = parse_qs(destination.query)
         saved_flow = FriendenBindingFlow.objects.get(user=self.owner)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(saved_flow.verifier.encode()).digest()).decode().rstrip('=')
         self.assertEqual(parameters['scope'], ['phone'])

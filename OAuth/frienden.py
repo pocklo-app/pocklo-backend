@@ -21,7 +21,7 @@ from User.models import FriendenBinding, FriendenBindingFlow, FriendenLoginFlow,
 
 CLIENT_ID = 'pocklo'
 CALLBACK = 'https://pocklo.jyonn.space/oauth/frienden/callback'
-AUTHORIZE = 'https://frienden.jyonn.space/oauth/authorize'
+AUTHORIZE = 'https://api.sermo.jyonn.space/oauth/start'
 PROVIDER = 'https://api.sermo.jyonn.space/users/oauth/'
 STATE = re.compile(r'[A-Za-z0-9_-]{43}')
 PKCE_VERIFIER = re.compile(r'[A-Za-z0-9._~-]{43,128}')
